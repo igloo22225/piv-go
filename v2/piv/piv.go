@@ -74,6 +74,12 @@ const (
 	// Ed25519 on SoloKeys with the value 0x22
 	algEd25519 = 0xE0
 	algX25519  = 0xE1
+	// YubiKey PQC beta extensions, subject to change:
+	// https://github.com/Yubico/yubikey-manager/blob/6.0.0-beta.0/crates/yubikit/src/piv.rs
+	algMLDSA44  = 0xE2
+	algMLDSA65  = 0xE3
+	algMLDSA87  = 0xE4
+	algMLKEM768 = 0xE6
 
 	// https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-78-4.pdf#page=16
 	keyAuthentication     = 0x9a
@@ -195,6 +201,8 @@ func (c *client) Open(card string) (*YubiKey, error) {
 
 // Version returns the version as reported by the PIV applet. For newer
 // YubiKeys (>=4.0.0) this corresponds to the version of the YubiKey itself.
+// Development firmware, which reports 0.0.1, is resolved through the
+// management applet.
 //
 // Older YubiKeys return values that aren't directly related to the YubiKey
 // version. For example, 3rd generation YubiKeys report 1.0.X.
@@ -727,7 +735,7 @@ func ykSetRetries(tx *scTx, managementKey []byte, pin string, pinRetries int, pu
 	return nil
 }
 
-func ykSelectApplication(tx *scTx, id []byte) error {
+func ykSelectApplication(tx apduTransmitter, id []byte) error {
 	cmd := apdu{
 		instruction: insSelectApplication,
 		param1:      0x04,
@@ -739,7 +747,7 @@ func ykSelectApplication(tx *scTx, id []byte) error {
 	return nil
 }
 
-func ykVersion(tx *scTx) (*version, error) {
+func ykVersion(tx apduTransmitter) (*version, error) {
 	cmd := apdu{
 		instruction: insGetVersion,
 	}
@@ -749,6 +757,9 @@ func ykVersion(tx *scTx) (*version, error) {
 	}
 	if n := len(resp); n != 3 {
 		return nil, fmt.Errorf("expected response to have 3 bytes, got: %d", n)
+	}
+	if bytes.Equal(resp, []byte{0, 0, 1}) {
+		return ykDevelopmentVersion(tx)
 	}
 	return &version{resp[0], resp[1], resp[2]}, nil
 }

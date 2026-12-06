@@ -21,6 +21,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/mlkem"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -474,6 +476,11 @@ const (
 	AlgorithmRSA3072
 	AlgorithmRSA4096
 	AlgorithmX25519
+	// YubiKey PQC beta extensions; these are not yet standardized PIV algorithms.
+	AlgorithmMLDSA44
+	AlgorithmMLDSA65
+	AlgorithmMLDSA87
+	AlgorithmMLKEM768
 )
 
 // PINPolicy represents PIN requirements when signing or decrypting with an
@@ -568,25 +575,33 @@ var originMapInv = map[byte]Origin{
 }
 
 var algorithmsMap = map[Algorithm]byte{
-	AlgorithmEC256:   algECCP256,
-	AlgorithmEC384:   algECCP384,
-	AlgorithmEd25519: algEd25519,
-	AlgorithmRSA1024: algRSA1024,
-	AlgorithmRSA2048: algRSA2048,
-	AlgorithmRSA3072: algRSA3072,
-	AlgorithmRSA4096: algRSA4096,
-	AlgorithmX25519:  algX25519,
+	AlgorithmEC256:    algECCP256,
+	AlgorithmEC384:    algECCP384,
+	AlgorithmEd25519:  algEd25519,
+	AlgorithmRSA1024:  algRSA1024,
+	AlgorithmRSA2048:  algRSA2048,
+	AlgorithmRSA3072:  algRSA3072,
+	AlgorithmRSA4096:  algRSA4096,
+	AlgorithmX25519:   algX25519,
+	AlgorithmMLDSA44:  algMLDSA44,
+	AlgorithmMLDSA65:  algMLDSA65,
+	AlgorithmMLDSA87:  algMLDSA87,
+	AlgorithmMLKEM768: algMLKEM768,
 }
 
 var algorithmsMapInv = map[byte]Algorithm{
-	algECCP256: AlgorithmEC256,
-	algECCP384: AlgorithmEC384,
-	algEd25519: AlgorithmEd25519,
-	algRSA1024: AlgorithmRSA1024,
-	algRSA2048: AlgorithmRSA2048,
-	algRSA3072: AlgorithmRSA3072,
-	algRSA4096: AlgorithmRSA4096,
-	algX25519:  AlgorithmX25519,
+	algECCP256:  AlgorithmEC256,
+	algECCP384:  AlgorithmEC384,
+	algEd25519:  AlgorithmEd25519,
+	algRSA1024:  AlgorithmRSA1024,
+	algRSA2048:  AlgorithmRSA2048,
+	algRSA3072:  AlgorithmRSA3072,
+	algRSA4096:  AlgorithmRSA4096,
+	algX25519:   AlgorithmX25519,
+	algMLDSA44:  AlgorithmMLDSA44,
+	algMLDSA65:  AlgorithmMLDSA65,
+	algMLDSA87:  AlgorithmMLDSA87,
+	algMLKEM768: AlgorithmMLKEM768,
 }
 
 // AttestationCertificate returns the YubiKey's attestation certificate, which
@@ -767,16 +782,18 @@ func (yk *YubiKey) Certificate(slot Slot) (*x509.Certificate, error) {
 
 // marshalASN1Length encodes the length.
 func marshalASN1Length(n uint64) []byte {
-	var l []byte
-	if n < 0x80 {
-		l = []byte{byte(n)}
-	} else if n < 0x100 {
-		l = []byte{0x81, byte(n)}
-	} else {
-		l = []byte{0x82, byte(n >> 8), byte(n)}
-	}
+	return appendASN1Length(nil, n)
+}
 
-	return l
+// appendASN1Length encodes a length using at most two value octets.
+func appendASN1Length(b []byte, n uint64) []byte {
+	if n < 0x80 {
+		return append(b, byte(n))
+	}
+	if n < 0x100 {
+		return append(b, 0x81, byte(n))
+	}
+	return append(b, 0x82, byte(n>>8), byte(n))
 }
 
 // marshalASN1 encodes a tag, length and data.
@@ -881,6 +898,10 @@ func ykGenerateKey(tx *scTx, slot Slot, o Key) (crypto.PublicKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("command failed: %w", err)
 	}
+	switch o.Algorithm {
+	case AlgorithmMLDSA44, AlgorithmMLDSA65, AlgorithmMLDSA87, AlgorithmMLKEM768:
+		return decodePQGeneratedPublic(resp, o.Algorithm)
+	}
 
 	// https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-73-4.pdf#page=95
 	obj, _, err := unmarshalASN1(resp, 1, 0x49)
@@ -889,6 +910,14 @@ func ykGenerateKey(tx *scTx, slot Slot, o Key) (crypto.PublicKey, error) {
 	}
 
 	return decodePublic(obj, o.Algorithm)
+}
+
+func decodePQGeneratedPublic(response []byte, alg Algorithm) (crypto.PublicKey, error) {
+	obj, err := unmarshalPIVTLV(response, 1, 0x49, true) // tag 0x7f49
+	if err != nil {
+		return nil, fmt.Errorf("unmarshal post-quantum public key template: %w", err)
+	}
+	return decodePublic(obj, alg)
 }
 
 func decodePublic(b []byte, alg Algorithm) (crypto.PublicKey, error) {
@@ -910,6 +939,10 @@ func decodePublic(b []byte, alg Algorithm) (crypto.PublicKey, error) {
 			return nil, fmt.Errorf("decoding ed25519 public key: %v", err)
 		}
 		return pub, nil
+	case AlgorithmMLDSA44, AlgorithmMLDSA65, AlgorithmMLDSA87:
+		return decodeMLDSAPublic(b, alg)
+	case AlgorithmMLKEM768:
+		return decodeMLKEMPublic(b)
 	case AlgorithmX25519:
 		pub, err := decodeX25519Public(b)
 		if err != nil {
@@ -1041,9 +1074,16 @@ func pinPolicy(yk *YubiKey, slot Slot) (PINPolicy, error) {
 	return PINPolicyOnce, nil
 }
 
-// PrivateKey is used to access signing and decryption options for the key
-// stored in the slot. The returned key implements crypto.Signer and/or
-// crypto.Decrypter depending on the key type.
+// PrivateKey is used to access signing, decryption, and decapsulation options
+// for the key stored in the slot. The returned key implements crypto.Signer,
+// crypto.Decrypter, and/or crypto.Decapsulator depending on the key type.
+//
+// ML-DSA keys are crypto.Signers over unhashed messages. As in crypto/mldsa,
+// only mldsa.Options supplies a context; other zero-hash options are ignored.
+// HashML-DSA and external-mu signing are not supported. This package limits
+// each encoded TLV value to 65535 bytes; a card may impose a lower limit.
+//
+// ML-KEM-768 keys are crypto.Decapsulators, not signers or decrypters.
 //
 // If the public key hasn't been stored externally, it can be provided by
 // fetching the slot's attestation certificate:
@@ -1074,6 +1114,16 @@ func (yk *YubiKey) PrivateKey(slot Slot, public crypto.PublicKey, auth KeyAuth) 
 		return &ECDSAPrivateKey{yk, slot, pub, auth, pp}, nil
 	case ed25519.PublicKey:
 		return &keyEd25519{yk, slot, pub, auth, pp}, nil
+	case *mldsa.PublicKey:
+		if _, _, err := mldsaKeyParameters(pub); err != nil {
+			return nil, err
+		}
+		return &keyMLDSA{yk, slot, pub, auth, pp}, nil
+	case *mlkem.EncapsulationKey768:
+		if pub == nil || *pub == (mlkem.EncapsulationKey768{}) {
+			return nil, fmt.Errorf("invalid ML-KEM-768 public key")
+		}
+		return &keyMLKEM768{yk, slot, pub, auth, pp}, nil
 	case *rsa.PublicKey:
 		return &keyRSA{yk, slot, pub, auth, pp}, nil
 	case *ecdh.PublicKey:
@@ -1515,6 +1565,22 @@ func unmarshalASN1(b []byte, class, tag int) (obj, rest []byte, err error) {
 		return nil, nil, fmt.Errorf("unexpected class=%d and tag=0x%x", v.Class, v.Tag)
 	}
 	return v.Bytes, rest, nil
+}
+
+// unmarshalPIVTLV accepts exactly one TLV, including its expected form.
+func unmarshalPIVTLV(b []byte, class, tag int, compound bool) ([]byte, error) {
+	var v asn1.RawValue
+	rest, err := asn1.Unmarshal(b, &v)
+	if err != nil {
+		return nil, err
+	}
+	if v.Class != class || v.Tag != tag || v.IsCompound != compound {
+		return nil, fmt.Errorf("unexpected PIV TLV: class=%d tag=0x%x compound=%t", v.Class, v.Tag, v.IsCompound)
+	}
+	if len(rest) != 0 {
+		return nil, fmt.Errorf("trailing data after PIV TLV")
+	}
+	return v.Bytes, nil
 }
 
 func decodeECPublic(b []byte, curve elliptic.Curve) (*ecdsa.PublicKey, error) {

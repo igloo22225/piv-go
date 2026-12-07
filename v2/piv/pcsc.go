@@ -31,6 +31,11 @@ func (e *scErr) Error() string {
 	return fmt.Sprintf("unknown pcsc return code 0x%08x", e.rc)
 }
 
+// PCSCCode returns the PC/SC error code.
+func (e *scErr) PCSCCode() uint32 {
+	return uint32(e.rc)
+}
+
 // AuthErr is an error indicating an authentication error occurred (wrong PIN or blocked).
 type AuthErr struct {
 	// Retries is the number of retries remaining if this error resulted from a retriable

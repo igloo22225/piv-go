@@ -82,7 +82,13 @@ func (yk *YubiKey) DeleteCertificate(managementKey []byte, slot Slot) error {
 			return fmt.Errorf("invalid certificate slot %s", slot)
 		}
 	}
-	selector, err := objectSelector(slot.Object)
+	return yk.DeleteObject(managementKey, slot.Object)
+}
+
+// DeleteObject authenticates with the management key and removes a three-byte
+// PIV data object on the existing connection.
+func (yk *YubiKey) DeleteObject(managementKey []byte, tag uint32) error {
+	selector, err := objectSelector(tag)
 	if err != nil {
 		return err
 	}

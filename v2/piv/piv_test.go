@@ -42,11 +42,11 @@ func init() {
 }
 
 func testGetVersion(t *testing.T, h *scHandle) {
-	tx, err := h.Begin()
-	if err != nil {
+	if err := h.Begin(); err != nil {
 		t.Fatalf("new transaction: %v", err)
 	}
-	defer tx.Close()
+	defer h.End()
+	tx := &scTx{conn: h}
 	if err := ykSelectApplication(tx, aidPIV[:]); err != nil {
 		t.Fatalf("selecting application: %v", err)
 	}

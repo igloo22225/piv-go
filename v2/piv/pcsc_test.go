@@ -85,11 +85,10 @@ func TestHandle(t *testing.T) {
 
 func TestTransaction(t *testing.T) {
 	runHandleTest(t, func(t *testing.T, h *scHandle) {
-		tx, err := h.Begin()
-		if err != nil {
+		if err := h.Begin(); err != nil {
 			t.Fatalf("beginning transaction: %v", err)
 		}
-		if err := tx.Close(); err != nil {
+		if err := h.End(); err != nil {
 			t.Fatalf("closing transaction: %v", err)
 		}
 	})

@@ -140,6 +140,33 @@ type apdu struct {
 	data        []byte
 }
 
+// scTx is an active transaction against a smart card connection.
+type scTx struct {
+	conn Conn
+}
+
+// transmit sends a single command APDU and returns the response data with the
+// status word stripped. more reports whether the card has further response
+// data available via GET RESPONSE.
+func (t *scTx) transmit(req []byte) (more bool, b []byte, err error) {
+	resp, err := t.conn.Transmit(req)
+	if err != nil {
+		return false, nil, fmt.Errorf("transmitting request: %w", err)
+	}
+	if len(resp) < 2 {
+		return false, nil, fmt.Errorf("scard response too short: %d", len(resp))
+	}
+	sw1 := resp[len(resp)-2]
+	sw2 := resp[len(resp)-1]
+	if sw1 == 0x90 && sw2 == 0x00 {
+		return false, resp[:len(resp)-2], nil
+	}
+	if sw1 == 0x61 {
+		return true, resp[:len(resp)-2], nil
+	}
+	return false, nil, &apduErr{sw1, sw2}
+}
+
 func (t *scTx) Transmit(d apdu) ([]byte, error) {
 	data := d.data
 	var resp []byte

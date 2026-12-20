@@ -53,7 +53,7 @@ var (
 //
 // See: https://ludovicrousseau.blogspot.com/2010/05/what-is-in-pcsc-reader-name.html
 func Cards() ([]string, error) {
-	var c client
+	var c Client
 	return c.Cards()
 }
 
@@ -109,9 +109,8 @@ const (
 //
 // To release the connection, call the Close method.
 type YubiKey struct {
-	ctx *scContext
-	h   *scHandle
-	tx  *scTx
+	conn Conn
+	tx   *scTx
 
 	rand io.Reader
 
@@ -121,67 +120,69 @@ type YubiKey struct {
 	// YubiKey's version or PIV version? A NEO reports v1.0.4. Figure this out
 	// before exposing an API.
 	version *version
-
 }
 
-// Close releases the connection to the smart card.
+// Close ends the active transaction and releases the connection to the smart
+// card.
 func (yk *YubiKey) Close() error {
-	err1 := yk.h.Close()
-	err2 := yk.ctx.Close()
-	if err1 == nil {
-		return err2
+	endErr := yk.conn.End()
+	if err := yk.conn.Close(); err != nil {
+		return err
 	}
-	return err1
+	return endErr
 }
 
 // Open connects to a YubiKey smart card.
 func Open(card string) (*YubiKey, error) {
-	var c client
+	var c Client
 	return c.Open(card)
 }
 
-// client is a smart card client and may be exported in the future to allow
-// configuration for the top level Open() and Cards() APIs.
-type client struct {
+// Client is a configurable smart card client. The zero value is ready to use
+// and behaves like the top level [Cards] and [Open] functions.
+type Client struct {
+	// Backend is the smart card transport. If nil, [PCSC] is used.
+	Backend Backend
+
 	// Rand is a cryptographic source of randomness used for card challenges.
 	//
-	// If nil, defaults to crypto.Rand.
+	// If nil, defaults to crypto/rand.Reader.
 	Rand io.Reader
 }
 
-func (c *client) Cards() ([]string, error) {
-	ctx, err := newSCContext()
-	if err != nil {
-		return nil, fmt.Errorf("connecting to pcsc: %w", err)
+func (c *Client) backend() Backend {
+	if c.Backend != nil {
+		return c.Backend
 	}
-	defer ctx.Close()
-	return ctx.ListReaders()
+	return PCSC()
 }
 
-func (c *client) Open(card string) (*YubiKey, error) {
-	ctx, err := newSCContext()
-	if err != nil {
-		return nil, fmt.Errorf("connecting to smart card daemon: %w", err)
-	}
+// Cards lists the smart cards available through the client's backend.
+func (c *Client) Cards() ([]string, error) {
+	return c.backend().Readers()
+}
 
-	h, err := ctx.Connect(card)
+// Open connects to a YubiKey smart card through the client's backend.
+func (c *Client) Open(card string) (*YubiKey, error) {
+	conn, err := c.backend().Connect(card)
 	if err != nil {
-		ctx.Close()
-		return nil, fmt.Errorf("connecting to smart card: %w", err)
+		return nil, err
 	}
-	tx, err := h.Begin()
-	if err != nil {
+	if err := conn.Begin(); err != nil {
+		_ = conn.Close()
 		return nil, fmt.Errorf("beginning smart card transaction: %w", err)
 	}
+	tx := &scTx{conn: conn}
 	if err := ykSelectApplication(tx, aidPIV[:]); err != nil {
-		tx.Close()
+		_ = conn.End()
+		_ = conn.Close()
 		return nil, fmt.Errorf("selecting piv applet: %w", err)
 	}
 
-	yk := &YubiKey{ctx: ctx, h: h, tx: tx}
+	yk := &YubiKey{conn: conn, tx: tx}
 	v, err := ykVersion(yk.tx)
 	if err != nil {
-		yk.Close()
+		_ = yk.Close()
 		return nil, fmt.Errorf("getting yubikey version: %w", err)
 	}
 	yk.version = v

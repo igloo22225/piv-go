@@ -820,7 +820,7 @@ func ykStoreCertificate(tx *scTx, slot Slot, cert *x509.Certificate) error {
 		data:        data,
 	}
 	if _, err := tx.Transmit(cmd); err != nil {
-		return fmt.Errorf("command failed: %v", err)
+		return fmt.Errorf("command failed: %w", err)
 	}
 	return nil
 }
@@ -1015,7 +1015,7 @@ func pinPolicy(yk *YubiKey, slot Slot) (PINPolicy, error) {
 	if supportsVersion(yk.version, 5, 3, 0) {
 		info, err := yk.KeyInfo(slot)
 		if err != nil {
-			return 0, fmt.Errorf("get key info: %v", err)
+			return 0, fmt.Errorf("get key info: %w", err)
 		}
 		return info.PINPolicy, nil
 	}
@@ -1029,7 +1029,7 @@ func pinPolicy(yk *YubiKey, slot Slot) (PINPolicy, error) {
 			// See https://github.com/go-piv/piv-go/issues/55
 			return PINPolicyAlways, nil
 		}
-		return 0, fmt.Errorf("get attestation cert: %v", err)
+		return 0, fmt.Errorf("get attestation cert: %w", err)
 	}
 	a, err := parseAttestation(cert)
 	if err != nil {
